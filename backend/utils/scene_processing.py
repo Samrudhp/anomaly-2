@@ -1,5 +1,6 @@
 import os
 import cv2
+from typing import List, Tuple
 from transformers import AutoProcessor, CLIPModel, BlipProcessor, BlipForConditionalGeneration
 from PIL import Image
 import torch
@@ -156,9 +157,8 @@ def process_scene_frame(image_array):
 
 def process_scene_tier2_frame(image_array):
     image = Image.fromarray(image_array)
-    inputs = blip_processor(images=image, return_tensors="pt")
-    generated_ids = blip_model.generate(**inputs)
-    caption = blip_processor.decode(generated_ids[0], skip_special_tokens=True)
+    caption_candidates = generate_caption_candidates(image)
+    caption, _ = select_best_caption(image, caption_candidates)
     
     # Comprehensive text prompts for tier 2 analysis including aggressive behaviors
     texts = [
@@ -183,3 +183,55 @@ def process_scene_tier2_frame(image_array):
     # Return anomaly probability if it exceeds normal by reasonable margin
     anomaly_max = anomaly_prob.item() if anomaly_prob > normal_prob * 1.3 else 0.0
     return [caption], anomaly_max
+
+
+def generate_caption_candidates(image) -> List[str]:
+    prompts = [None, "a surveillance camera scene of", "a person in a scene where"]
+    candidates = []
+    for prompt in prompts:
+        inputs = blip_processor(images=image, text=prompt, return_tensors="pt") if prompt else blip_processor(images=image, return_tensors="pt")
+        generated_ids = blip_model.generate(**inputs, max_new_tokens=40)
+        candidate = blip_processor.decode(generated_ids[0], skip_special_tokens=True).strip()
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def select_best_caption(image, candidates: List[str]) -> Tuple[str, float]:
+    if not candidates:
+        return "", 0.0
+    inputs = clip_large_processor(text=candidates, images=image, return_tensors="pt", padding=True)
+    with torch.no_grad():
+        logits = clip_large_model(**inputs).logits_per_image[0]
+        probabilities = logits.softmax(dim=0)
+        best_index = int(probabilities.argmax().item())
+    return candidates[best_index], float(probabilities[best_index].item())
+
+
+def compute_image_embedding(image_array):
+    """Return a normalized CLIP frame embedding for temporal video pooling."""
+    image = Image.fromarray(image_array)
+    inputs = clip_large_processor(images=image, return_tensors="pt")
+    with torch.no_grad():
+        features = clip_large_model.get_image_features(pixel_values=inputs["pixel_values"])
+        features = features / features.norm(dim=-1, keepdim=True)
+    return features[0].cpu().numpy()
+
+
+def compute_caption_alignment(image_array, caption):
+    """Return normalized CLIP image-text alignment for a generated caption."""
+    if not caption:
+        return 0.0
+    image = Image.fromarray(image_array)
+    inputs = clip_large_processor(
+        text=[caption], images=image, return_tensors="pt", padding=True
+    )
+    with torch.no_grad():
+        image_features = clip_large_model.get_image_features(pixel_values=inputs["pixel_values"])
+        text_features = clip_large_model.get_text_features(
+            input_ids=inputs["input_ids"], attention_mask=inputs.get("attention_mask")
+        )
+        image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+        text_features = text_features / text_features.norm(dim=-1, keepdim=True)
+        cosine = (image_features * text_features).sum(dim=-1).item()
+    return float(max(0.0, min(1.0, (cosine + 1.0) / 2.0)))

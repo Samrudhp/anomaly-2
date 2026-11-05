@@ -30,7 +30,9 @@ os.chdir(backend_path)
 
 from tier1.tier1_pipeline import run_tier1_continuous
 from tier2.tier2_pipeline import run_tier2_continuous
-from utils.fusion_logic import tier1_fusion, tier2_fusion
+from utils.fusion_logic import groq_client, tier1_fusion, tier2_fusion
+from utils.lavad_light import LightweightLAVAD
+from utils.scene_processing import compute_caption_alignment, compute_image_embedding, process_scene_tier2_frame
 
 
 class BatchVideoProcessor:
@@ -79,6 +81,51 @@ class BatchVideoProcessor:
         
         videos.sort()  # Process in alphabetical order
         return videos
+
+    def _load_lavad_labels(self, video_path: Path, sampled_frame_numbers: List[int]) -> Optional[List[int]]:
+        """Load frame labels from a sidecar JSON when evaluating against LAVAD."""
+        label_dir = os.getenv('LAVAD_LABELS_DIR')
+        candidates = [video_path.with_suffix('.json')]
+        if label_dir:
+            candidates.insert(0, Path(label_dir) / f'{video_path.stem}.json')
+
+        label_path = next((path for path in candidates if path.exists()), None)
+        if label_path is None:
+            return None
+
+        with open(label_path, 'r') as label_file:
+            payload = json.load(label_file)
+        labels = payload.get('labels', payload) if isinstance(payload, dict) else payload
+        if not isinstance(labels, list):
+            raise ValueError(f'LAVAD labels must be a JSON list: {label_path}')
+        if len(labels) == len(sampled_frame_numbers):
+            return [1 if int(label) else 0 for label in labels]
+        if len(labels) >= max(sampled_frame_numbers, default=0):
+            return [1 if int(labels[frame_number - 1]) else 0 for frame_number in sampled_frame_numbers]
+        raise ValueError(f'LAVAD labels do not cover sampled frames: {label_path}')
+
+    @staticmethod
+    def _summarize_captions(captions: List[str]) -> str:
+        """Create one LAVAD temporal summary per caption block when Groq is available."""
+        fallback = ". ".join(dict.fromkeys(captions[:4]))
+        if groq_client is None or not captions:
+            return fallback
+        prompt = (
+            "Summarize the following ordered surveillance captions in 1-2 concise "
+            "sentences. Describe what happened over time, omit speculation, and "
+            "return only the summary.\n\n" + "\n".join(captions)
+        )
+        try:
+            response = groq_client.chat.completions.create(
+                messages=[{"role": "user", "content": prompt}],
+                model=os.getenv("LAVAD_SUMMARY_MODEL", "llama-3.3-70b-versatile"),
+                temperature=0.0,
+                max_tokens=100,
+            )
+            return response.choices[0].message.content.strip() or fallback
+        except Exception as error:
+            print(f"⚠️ LAVAD temporal summary fallback: {error}")
+            return fallback
     
     def process_video(self, video_path: Path) -> Dict[str, Any]:
         """
@@ -137,6 +184,13 @@ class BatchVideoProcessor:
         start_time = time.time()
         frame_num = 0
         processed_frames = 0
+        lavad = LightweightLAVAD(
+            temporal_window=10,
+            nearest_count=10,
+            summary_fn=self._summarize_captions,
+            adaptive_windows=True,
+        )
+        sampled_frame_numbers = []
         
         # Samsung Demo: Smart frame sampling for optimal performance
         # Process every 10th frame for 10x speed improvement while maintaining accuracy
@@ -161,6 +215,7 @@ class BatchVideoProcessor:
                 
                 processed_frames += 1
                 timestamp = frame_num / fps
+                sampled_frame_numbers.append(frame_num)
                 
                 # Progress indicator - Samsung demo optimized
                 if processed_frames % 20 == 0:  # More frequent updates for demo
@@ -171,8 +226,24 @@ class BatchVideoProcessor:
                     print(f"🔄 Samsung Demo Progress: {progress:.1f}% ({frame_num}/{frame_count} frames) | ETA: {eta:.1f}s")
                 
                 try:
+                    # Lightweight LAVAD branch: caption each sampled frame and defer
+                    # temporal refinement until the complete video is available.
+                    visual_analysis = process_scene_tier2_frame(frame)
+                    caption = visual_analysis[0][0] if visual_analysis[0] else ''
+                    caption_alignment = compute_caption_alignment(frame, caption)
+                    image_embedding = compute_image_embedding(frame)
+
                     # Run Tier 1 analysis (no audio for batch processing)
                     tier1_result = run_tier1_continuous(frame, None)
+                    lavad.add_sample(
+                        timestamp=timestamp,
+                        frame_number=frame_num,
+                        caption=caption,
+                        visual_score=visual_analysis[1],
+                        alignment_score=caption_alignment,
+                        pose_score=float(tier1_result.get('tier1_components', {}).get('pose_analysis', {}).get('anomaly_detected', False)),
+                        image_embedding=image_embedding,
+                    )
                     
                     # Add frame metadata
                     tier1_result.update({
@@ -193,7 +264,9 @@ class BatchVideoProcessor:
                         cv2.imwrite(str(anomaly_path), frame)
                         
                         # Run Tier 2 analysis
-                        tier2_result = run_tier2_continuous(frame, None, tier1_result)
+                        tier2_result = run_tier2_continuous(
+                            frame, None, tier1_result, visual_analysis=visual_analysis
+                        )
                         
                         # Create comprehensive anomaly record
                         anomaly_record = {
@@ -219,6 +292,13 @@ class BatchVideoProcessor:
         
         finally:
             cap.release()
+
+        lavad_labels = self._load_lavad_labels(video_path, sampled_frame_numbers)
+        if lavad_labels is not None:
+            for sample, label in zip(lavad.samples, lavad_labels):
+                sample['label'] = label
+            lavad.calibrate_modality_weights()
+        results['lavad'] = lavad.finalize()
         
         # Finalize processing stats
         end_time = time.time()

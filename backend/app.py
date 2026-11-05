@@ -73,7 +73,7 @@ def print_startup_banner():
     print("│ 🎨 OpenAI CLIP Vision Models   │ ✅ Loading clip-vit-base & large models     │")
     print("│ 📷 BLIP Image Captioning       │ ✅ Loading Salesforce/blip-image-captioning │")
     print("│ 🎤 OpenAI Whisper STT          │ ✅ Loading whisper tiny & large models      │")
-    print("│ 🧠 Groq LLM Reasoning          │ ✅ Connecting to llama-3.3-70b-versatile    │")
+    print("│ 🧠 Groq LLM Reasoning          │ ✅ Connecting to openai/gpt-oss-120b         │")
     print("└──────────────────────────────────────────────────────────────────────────────┘")
     print()
 

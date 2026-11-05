@@ -3,7 +3,7 @@ from utils.scene_processing import process_scene_tier2_frame
 from utils.fusion_logic import tier2_fusion
 from utils.pose_processing import process_pose_frame
 
-def run_tier2_continuous(frame, audio_chunk_path, tier1_result):
+def run_tier2_continuous(frame, audio_chunk_path, tier1_result, visual_analysis=None):
     try:
         # Extract audio transcript from Tier 1 result instead of re-processing
         full_transcript = ""
@@ -41,7 +41,10 @@ def run_tier2_continuous(frame, audio_chunk_path, tier1_result):
         captions = ["Scene analysis failed"]
         visual_anomaly_max = 0.3
         try:
-            captions, visual_anomaly_max = process_scene_tier2_frame(frame)
+            if visual_analysis is None:
+                captions, visual_anomaly_max = process_scene_tier2_frame(frame)
+            else:
+                captions, visual_anomaly_max = visual_analysis
         except Exception as e:
             print(f"Tier 2 visual processing error: {e}")
 

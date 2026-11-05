@@ -225,6 +225,30 @@ python batch_processor.py           # Automated processing
 open reports/samsung_dashboard_*.html
 ```
 
+### LAVAD-compatible evaluation
+
+Batch reports now include a lightweight, training-free LAVAD-style temporal visual
+score under each video's `lavad` field. To calculate frame-level ROC-AUC and AP,
+place a JSON label sidecar next to each input video, or set `LAVAD_LABELS_DIR` to
+a directory containing `{video_name}.json` files:
+
+```json
+{"labels": [0, 0, 1, 1, 0]}
+```
+
+The labels may match the sampled frames in order, or be a full frame-level vector
+indexed by the original video frame number. Reports contain `frame_scores`,
+timestamps, captions, CLIP alignment, and two metric tracks: `metrics.visual_lavad`
+for direct LAVAD comparison and `metrics.multimodal_extension` for the added
+pose/audio fusion. Each track contains ROC-AUC and average precision. The
+existing Tier 1, Tier 2, audio, pose, and dashboard outputs remain unchanged.
+
+The enhanced path also supports multi-caption CLIP selection, LLM temporal
+summaries, adaptive windows, softmax-weighted top-K temporal refinement, and a
+pooled CLIP frame encoder as a lightweight video representation. Set
+`LAVAD_SUMMARY_MODEL` to choose the summary model; when the LLM is unavailable,
+the deterministic caption summary remains active.
+
 - **Dedicated Inference Pipeline**: Professional evaluation tools for Samsung judges
 - **10x Performance Optimizations**: Real-time processing capability demonstrated
 - **SmartThings Integration Ready**: Native ecosystem compatibility examples

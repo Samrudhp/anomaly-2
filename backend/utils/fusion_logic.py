@@ -107,7 +107,7 @@ def tier2_fusion(audio_transcript, captions, visual_anomaly_max, tier1_details):
             f'"multimodal_agreement": <0-1 float>, "reasoning_summary": "<comprehensive 4-6 sentence analysis covering ALL points above>", "threat_severity_index": <0-1 float>}}'
         )
         
-        print("🤖 Sending data to Groq LLM (llama-3.3-70b-versatile)...")
+        print("🤖 Sending data to Groq LLM (openai/gpt-oss-120b)...")
         print(f"🔑 API Key Status: {'Present' if os.getenv('GROQ_API_KEY') else 'Missing'}")
         
         if groq_client is None:
@@ -116,7 +116,7 @@ def tier2_fusion(audio_transcript, captions, visual_anomaly_max, tier1_details):
         try:
             response = groq_client.chat.completions.create(
                 messages=[{"role": "user", "content": prompt}],
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 temperature=0.1  # Lower temperature for more consistent JSON output
             )
             print("📡 Groq API call successful")
